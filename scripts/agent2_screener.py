@@ -235,7 +235,7 @@ def main() -> int:
     enable_sheets = env_bool("ENABLE_SHEETS", True)
     drop_low = env_bool("DROP_LOW_CONVICTION", False)
     seen_tab = os.getenv("SEEN_LINKS_TAB", "Seen_Links").strip() or "Seen_Links"
-    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     sheet_id = os.getenv("GOOGLE_SHEETS_ID", "").strip()
