@@ -1,0 +1,696 @@
+{
+  "name": "Agent 2 - Daily Stock Discovery",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 30 8 * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -112,
+        0
+      ],
+      "id": "1aab049b-e527-4ea5-8336-5f4c4c7cb614",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20",
+          "mode": "list",
+          "cachedResultName": "Indian_Stock_AI_DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Portfolio",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -96,
+        352
+      ],
+      "id": "87e5f3bb-abd0-435c-8134-30085e3f36cf",
+      "name": "Read Portfolio",
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "V0yx6MctgWNJeNzv",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all().map(item => item.json);\n\nconst portfolioTickers = [];\nconst articles = [];\n\nfor (const item of allItems) {\n  // Capture portfolio tickers from the Google Sheet\n  if (item.Ticker || item.ticker) {\n    const t = String(item.Ticker || item.ticker).trim().toUpperCase();\n    if (t) portfolioTickers.push(t);\n  }\n  // Capture & pre-filter RSS articles\n  else if (item.title && item.link) {\n    const titleLower = String(item.title).toLowerCase();\n    const linkLower = String(item.link).toLowerCase();\n\n    const isJunkListicle =\n      linkLower.includes('/slideshow/') ||\n      titleLower.includes('hit 52-week low') ||\n      titleLower.includes('slipped up to') ||\n      titleLower.includes('do you own any');\n\n    if (!isJunkListicle) {\n      articles.push({\n        title: item.title,\n        link: item.link,\n        pubDate: item.pubDate || '',\n        summary: String(item.contentSnippet || item.content || item.summary || '').slice(0, 450)\n      });\n    }\n  }\n}\n\nreturn [\n  {\n    json: {\n      today: new Date().toISOString().split('T')[0],\n      portfolio: [...new Set(portfolioTickers)].join(', '),\n      articles: articles.slice(0, 60)\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "a9d41cc5-c10f-46c2-b57b-b403b835f962",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "numberInputs": 5
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.3,
+      "position": [
+        752,
+        176
+      ],
+      "id": "a07e7363-43cd-4dc2-9301-b7ae0670eddd",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Date (IST): {{ $json.today }}\nPortfolio Tickers: {{ $json.portfolio }}\nArticles: {{ JSON.stringify($json.articles) }}\n\nProduce a daily Indian market watchlist of 3 to 6 currently listed NSE/BSE stocks based on the past day's articles, sentiment, order wins, contracts, earnings, capex, or sector momentum.\n\nRules:\n1. Prefer company-specific positive catalysts first (order wins, earnings, guidance, filings, capex) with conviction=\"High\" or \"Medium\".\n2. If fewer than 3 articles have hard company catalysts today, fill remaining slots (up to 3–6 total) using positive sentiment, institutional flows, or sector momentum—but mark those conviction=\"Low\" and set catalyst_type to \"Sentiment / Flow\" or \"Sector Momentum\" (never fake a direct order win).\n3. Use bucket=\"Portfolio\" ONLY for direct news on {{ $json.portfolio }}; otherwise use bucket=\"Discovery\".\n4. Keep diversity: at most 1 stock per sub-theme unless two separate filings justify it.\n5. Copy exact article links from the provided items.\n\nReturn ONLY valid JSON:\n{\n  \"date\": \"YYYY-MM-DD\",\n  \"picks\": [\n    {\n      \"ticker\": \"\",\n      \"company_name\": \"\",\n      \"bucket\": \"Portfolio | Discovery\",\n      \"catalyst_type\": \"\",\n      \"conviction\": \"High | Medium | Low\",\n      \"why_to_watch\": \"\",\n      \"key_risk\": \"\",\n      \"link\": \"\"\n    }\n  ]\n}",
+        "batching": {
+          "batchSize": 3,
+          "delayBetweenBatches": 30000
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        960,
+        192
+      ],
+      "id": "769ac5d1-29e3-439d-9494-5f2de7fc6209",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        400
+      ],
+      "id": "458e986f-2b84-42c0-8594-f40a43963b3d",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "lcJAXkvMelcu4Rsa",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawText = String($input.first().json.text || $input.first().json.output || '{}');\nconst cleanJson = rawText.replace(/```json|```/g, '').trim();\n\nlet parsed = { picks: [] };\ntry {\n  const start = cleanJson.indexOf('{');\n  const end = cleanJson.lastIndexOf('}');\n  const jsonSlice = start !== -1 && end !== -1 ? cleanJson.slice(start, end + 1) : cleanJson;\n  parsed = JSON.parse(jsonSlice);\n} catch (err) {\n  return [{\n    json: {\n      has_picks: false,\n      date: new Date().toISOString().split('T')[0],\n      telegram_message: `Morning Screener error: Failed to parse LLM JSON (${err.message}).`\n    }\n  }];\n}\n\n// 1. Build a Set of exact valid URLs from the pre-filter node\nlet validLinks = new Set();\ntry {\n  const preFilterItems = $('Code in JavaScript').all();\n  for (const item of preFilterItems) {\n    const j = item.json || {};\n    if (Array.isArray(j.articles)) {\n      for (const a of j.articles) {\n        if (a && typeof a.link === 'string' && a.link.trim()) {\n          validLinks.add(a.link.trim());\n        }\n      }\n    }\n    if (typeof j.link === 'string' && j.link.trim()) {\n      validLinks.add(j.link.trim());\n    }\n  }\n} catch (_) {\n  validLinks = new Set();\n}\n\nconst reportDate = parsed.date || new Date().toISOString().split('T')[0];\nlet picks = Array.isArray(parsed.picks) ? parsed.picks : [];\n\n// 2. Validate & normalize links against the pre-filter Set\npicks = picks.map((p) => {\n  const rawLink = String(p.link || '').trim();\n  const isValidUrl = /^https?:\\/\\//i.test(rawLink);\n  const inFeedSet = validLinks.size === 0 ? isValidUrl : validLinks.has(rawLink);\n  return {\n    ...p,\n    link: isValidUrl && inFeedSet ? rawLink : ''\n  };\n});\n\n// 3. Optional guardrail: drop Low-conviction or empty-catalyst filler\nconst DROP_LOW_CONVICTION = false; // set true to keep only Medium/High\nif (DROP_LOW_CONVICTION) {\n  picks = picks.filter((p) => {\n    const conviction = String(p.conviction || '').trim().toLowerCase();\n    const why = String(p.why_to_watch || '').trim();\n    return conviction !== 'low' && why.length > 0;\n  });\n}\n\n// 4. Ticker guard + deduplication by ticker|link\nconst seenTickerLink = new Set();\npicks = picks.filter((p) => {\n  const ticker = String(p.ticker || '').trim().toUpperCase();\n  const link = String(p.link || '').trim();\n  if (!ticker || ticker === 'GENERAL' || ticker === 'N/A' || !/^[A-Z0-9&-]{2,15}$/.test(ticker)) {\n    return false;\n  }\n  const key = `${ticker}|${link}`;\n  if (seenTickerLink.has(key)) return false;\n  seenTickerLink.add(key);\n  p.ticker = ticker;\n  return true;\n});\n\nif (!picks.length) {\n  return [{\n    json: {\n      has_picks: false,\n      date: reportDate,\n      telegram_message: `Morning Screener (${reportDate}): No qualifying actionable setups found today.`\n    }\n  }];\n}\n\n// 5. Build Part 1/N .. Part N/N Telegram chunks\nfunction formatChunk(chunk, startIndex, partLabel, includeFooter) {\n  const lines = [`📊 *Morning Screener (${reportDate}) — ${partLabel}*`];\n  chunk.forEach((p, i) => {\n    const num = startIndex + i + 1;\n    const sourceLine = p.link ? `\\n• [Source](${p.link})` : '';\n    lines.push(\n      `\\n*${num}. ${p.ticker}* (${p.bucket || 'Discovery'} | ${p.catalyst_type || 'Catalyst'} | ${p.conviction || 'Medium'})\\n` +\n      `• *Why:* ${p.why_to_watch || ''}\\n` +\n      `• *Risk:* ${p.key_risk || ''}` +\n      sourceLine\n    );\n  });\n  if (includeFooter) {\n    lines.push('\\n_Research only — not investment advice._');\n  }\n  return lines.join('\\n').slice(0, 4000);\n}\n\nconst chunkSize = 4;\nconst totalParts = Math.ceil(picks.length / chunkSize);\nconst messages = [];\n\nfor (let i = 0; i < picks.length; i += chunkSize) {\n  const partNum = Math.floor(i / chunkSize) + 1;\n  messages.push(\n    formatChunk(\n      picks.slice(i, i + chunkSize),\n      i,\n      `Part ${partNum}/${totalParts}`,\n      partNum === totalParts\n    )\n  );\n}\n\n// 6. Emit one item per pick for Sheets, with chunked Telegram messages\nreturn picks.map((p, idx) => ({\n  json: {\n    has_picks: true,\n    date: reportDate,\n    ticker: p.ticker,\n    company_name: String(p.company_name || '').trim(),\n    bucket: String(p.bucket || 'Discovery').trim(),\n    catalyst_type: String(p.catalyst_type || '').trim(),\n    conviction: String(p.conviction || 'Medium').trim(),\n    why_to_watch: String(p.why_to_watch || '').trim(),\n    key_risk: String(p.key_risk || '').trim(),\n    link: p.link,\n    total_parts: totalParts,\n    messages,\n    telegram_message: messages[Math.floor(idx / chunkSize)] || ''\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1312,
+        192
+      ],
+      "id": "5394ee37-59a4-4485-8d69-9d5b7726e720",
+      "name": "Parse Alert JSON"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "ba01076a-e49b-4c90-9b6d-28e48f2a77d6",
+              "leftValue": "={{ $('Parse Alert JSON').item.json.telegram_message }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1840,
+        192
+      ],
+      "id": "20833240-bbb8-4f5b-843c-8674122a3764",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "chatId": "1043350209",
+        "text": "={{ $('Parse Alert JSON').item.json.telegram_message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2208,
+        96
+      ],
+      "id": "bf52d5e1-99ee-4994-8e63-38e792d9df69",
+      "name": "Send a text message",
+      "webhookId": "151285b2-3248-4fe9-be15-a28f7f53b229",
+      "credentials": {
+        "telegramApi": {
+          "id": "bBJYeQ2D2NbEkDgF",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20",
+          "mode": "list",
+          "cachedResultName": "Indian_Stock_AI_DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1315469110,
+          "mode": "list",
+          "cachedResultName": "Daily_Picks",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit#gid=1315469110"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticker": "={{ $json.ticker }}",
+            "Date_IST": "={{ $json.date }}",
+            "Bucket": "={{ $json.bucket }}",
+            "Setup_Type": "={{ $json.catalyst_type }}",
+            "Catalyst": "={{ $json.why_to_watch }}",
+            "Risk_Note": "={{ $json.key_risk }}",
+            "Confidence": "={{ $json.conviction }}",
+            "Source_Link": "={{ $json.link }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date_IST",
+              "displayName": "Date_IST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Ticker",
+              "displayName": "Ticker",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Bucket",
+              "displayName": "Bucket",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Setup_Type",
+              "displayName": "Setup_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Catalyst",
+              "displayName": "Catalyst",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Risk_Note",
+              "displayName": "Risk_Note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Confidence",
+              "displayName": "Confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Source_Link",
+              "displayName": "Source_Link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2224,
+        -912
+      ],
+      "id": "42de654e-79b4-4187-8052-d5b3ae2fa8f8",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "V0yx6MctgWNJeNzv",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20",
+          "mode": "list",
+          "cachedResultName": "Indian_Stock_AI_DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1101370173,
+          "mode": "list",
+          "cachedResultName": "Seen_Links",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit#gid=1101370173"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "URL": "={{ $json.link }}",
+            "Ticker": "={{ $json.ticker }}",
+            "First_Seen_IST": "={{ $now.setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm:ss') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "URL",
+              "displayName": "URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Ticker",
+              "displayName": "Ticker",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "First_Seen_IST",
+              "displayName": "First_Seen_IST",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1536,
+        192
+      ],
+      "id": "a8f3734f-4982-4949-891c-1a6b6e727ddf",
+      "name": "Log Seen_Links",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "V0yx6MctgWNJeNzv",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20",
+          "mode": "list",
+          "cachedResultName": "Indian_Stock_AI_DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1315469110,
+          "mode": "list",
+          "cachedResultName": "Daily_Picks",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1AtENMlpenELpmgDdK1EaYV3Q2sCpl_MIrkdbwk_JL20/edit#gid=1315469110"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        128,
+        160
+      ],
+      "id": "ad7d774a-c333-4c32-9014-e54f19dc059e",
+      "name": "Read Daily_Picks",
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "V0yx6MctgWNJeNzv",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "8df93599-dfc3-4dcb-a5eb-3ae4e998f994",
+      "name": "RSS - ET Stocks"
+    },
+    {
+      "parameters": {
+        "url": "https://www.livemint.com/rss/markets",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        80,
+        -208
+      ],
+      "id": "3e68cf62-5f8e-4aa5-9d3f-cddda18c590b",
+      "name": "RSS - LiveMint Markets"
+    },
+    {
+      "parameters": {
+        "url": "https://www.livemint.com/rss/companies",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        96,
+        -400
+      ],
+      "id": "d1999b61-7e45-4377-9028-1b647c33f1b0",
+      "name": "RSS - Moneycontrol Results"
+    },
+    {
+      "parameters": {
+        "compare": "selectedFields",
+        "fieldsToCompare": "telegram_message",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        1408,
+        512
+      ],
+      "id": "31802d4a-fd1e-45dd-a7a4-aa8d14907556",
+      "name": "Remove Duplicates"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "RSS - ET Stocks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Portfolio",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Daily_Picks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS - LiveMint Markets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS - Moneycontrol Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Portfolio": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Parse Alert JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Alert JSON": {
+      "main": [
+        [
+          {
+            "node": "Log Seen_Links",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Remove Duplicates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a text message": {
+      "main": [
+        []
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        []
+      ]
+    },
+    "Log Seen_Links": {
+      "main": [
+        []
+      ]
+    },
+    "Read Daily_Picks": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "RSS - ET Stocks": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS - LiveMint Markets": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "RSS - Moneycontrol Results": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Remove Duplicates": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "fbaf0bde-8464-4f4c-97f2-0ca193655eb8",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "6017ced4b7b74bd898f355d21029785f96e777f5f84493a92f267c05369b3a24"
+  },
+  "nodeGroups": [],
+  "id": "OijvZWgjYojwt2yP",
+  "tags": []
+}

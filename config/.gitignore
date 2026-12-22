@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.env
+.venv/
+venv/
+*.json
+!workflows/agent2-n8n-backup.json
+!config/portfolio.json
