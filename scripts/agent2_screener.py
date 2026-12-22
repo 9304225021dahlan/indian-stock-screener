@@ -2,7 +2,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import feedparser
@@ -77,11 +77,10 @@ def load_sheet_context(gc, sheet_id: str, seen_tab: str) -> tuple[list[str], set
 
     seen_links: set[str] = set()
     for row in seen_ws.get_all_values()[1:]:
-        if row:
-            for cell in row:
-                c = cell.strip()
-                if c.startswith("http"):
-                    seen_links.add(c)
+        for cell in row:
+            c = cell.strip()
+            if c.startswith("http"):
+                seen_links.add(c)
 
     for row in daily_ws.get_all_values()[1:]:
         if len(row) >= 8 and row[7].strip().startswith("http"):
@@ -112,8 +111,15 @@ You are Agent #2 (Daily Stock Discovery) for Indian equities.
 Date (IST): {date_ist}
 Portfolio tickers: {", ".join(portfolio) if portfolio else "None provided"}
 
-Select up to 6 high-signal stock picks ONLY from the articles below.
-Return strictly valid JSON with this exact schema:
+Return up to 6 high-signal stock picks ONLY from the articles below, combining:
+- Portfolio alerts (only if there is material news for an existing holding)
+- New Discovery picks (stocks NOT in the portfolio tickers list — aim for at least 3–4 new picks whenever the articles support them)
+
+Rules:
+- Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, WAAREEENER).
+- Every `link` MUST be an exact URL copied from the Articles input below (or "" if no exact URL applies).
+- Keep `why_to_watch` concise (1–2 sentences) and `key_risk` concise (1 sentence).
+- Return strictly valid JSON with this exact schema:
 {{
   "date": "{date_ist}",
   "picks": [
@@ -149,12 +155,14 @@ def validate_picks(
     for p in raw_picks or []:
         ticker = str(p.get("ticker") or "").strip().upper()
         if ticker in INVALID_TICKERS or not TICKER_RE.match(ticker):
+            print(f"Skipped (invalid ticker format): {ticker!r}")
             continue
 
         conviction = str(p.get("conviction") or "Medium").strip().title()
         if conviction not in {"High", "Medium", "Low"}:
             conviction = "Medium"
         if drop_low and conviction == "Low":
+            print(f"Skipped (low conviction): {ticker}")
             continue
 
         link = str(p.get("link") or "").strip()
@@ -186,7 +194,9 @@ def validate_picks(
 
 def build_telegram_chunks(date_ist: str, picks: list[dict[str, str]]) -> list[str]:
     if not picks:
-        return [f"📊 Morning Screener ({date_ist}) — No new qualifying picks.\n\nResearch only — not investment advice."]
+        return [
+            f"📊 Morning Screener ({date_ist}) — No new qualifying picks.\n\nResearch only — not investment advice."
+        ]
 
     groups = [picks[i : i + 4] for i in range(0, len(picks), 4)]
     total = len(groups)
