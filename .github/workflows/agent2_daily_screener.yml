@@ -1,6 +1,7 @@
 name: Agent 2 Daily Stock Screener
 
 on:
+
   workflow_dispatch:
     inputs:
       dry_run:
@@ -25,15 +26,15 @@ on:
         default: "false"
         type: choice
         options:
-          - "true"
           - "false"
+          - "true"
 
 permissions:
-  id-token: write
   contents: read
+  id-token: write
 
 jobs:
-  run-screener:
+  screen:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -43,25 +44,29 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: config/requirements.txt
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: pip install -r config/requirements.txt
 
-      - name: Authenticate to Google Cloud
+      - name: Authenticate to Google Cloud (WIF)
+        if: ${{ (inputs.enable_sheets || 'true') == 'true' }}
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: projects/413816082421/locations/global/workloadIdentityPools/github-pool/providers/github-oidc
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT_EMAIL }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
 
-      - name: Run Agent #2 Screener
+      - name: Run Agent 2 screener
         env:
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          ENABLE_SHEETS: ${{ inputs.enable_sheets || 'true' }}
+          DROP_LOW_CONVICTION: ${{ inputs.drop_low_conviction || 'false' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_SHEETS_ID: ${{ secrets.GOOGLE_SHEETS_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          ENABLE_SHEETS: ${{ inputs.enable_sheets }}
-          DROP_LOW_CONVICTION: ${{ inputs.drop_low_conviction }}
+          SEEN_LINKS_TAB: Seen_Links
+          GEMINI_MODEL: gemini-3.5-flash-lite
         run: python scripts/agent2_screener.py
