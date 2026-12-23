@@ -115,9 +115,15 @@ Return up to 6 high-signal stock picks ONLY from the articles below, combining:
 - Portfolio alerts (only if there is material news for an existing holding)
 - New Discovery picks (stocks NOT in the portfolio tickers list — aim for at least 3–4 new picks whenever the articles support them)
 
+Prioritize EARLY / FORWARD-LOOKING catalysts:
+1. Prefer fresh order wins, tenders, capex approvals, buybacks/corporate actions, upcoming policy announcements, and new broker target upgrades.
+2. When an article reports a major government/sector policy move, also consider direct listed beneficiaries mentioned in the article (not only the stock that already spiked).
+3. Deprioritize "after-the-fact" stories whose headline says a stock has ALREADY surged >10% in the last 1–2 sessions (e.g., "rockets 19%", "jumps 29% in 2 days"). Only include such a stock if no better early catalysts exist — and if included, set conviction="Low" and start `why_to_watch` with "[Extended move] ".
+
 Rules:
-- Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, WAAREEENER).
+- Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER).
 - Every `link` MUST be an exact URL copied from the Articles input below (or "" if no exact URL applies).
+- Do not pull more than 2 picks from the same article URL so the list stays diverse.
 - Keep `why_to_watch` concise (1–2 sentences) and `key_risk` concise (1 sentence).
 - Return strictly valid JSON with this exact schema:
 {{
