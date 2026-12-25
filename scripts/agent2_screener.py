@@ -377,7 +377,7 @@ Prioritize EARLY / FORWARD-LOOKING catalysts:
 3. Deprioritize "after-the-fact" stories whose headline says a stock has ALREADY surged >10% in the last 1–2 sessions (e.g., "rockets 19%", "jumps 29% in 2 days"). Only include such a stock if no better early catalysts exist — and if included, set conviction="Low" and start `why_to_watch` with "[Extended move] ".
 
 Rules:
-- Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER, STLTECH).
+- Use exact single-word NSE symbols with NO spaces or leading $ (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER, STLTECH).
 - Every `link` MUST be an exact URL copied from the Articles input below (or "" if no exact URL applies).
 - Do not pull more than 2 picks from the same article URL so the list stays diverse.
 - For `plain_summary`, write 2 very clear, simple sentences in everyday English for someone who does NOT know finance jargon (no RSI, DMA, YoY, or FII abbreviations). Explain what actually happened to the company in the article and the main thing to be careful about.
@@ -421,7 +421,7 @@ def validate_picks(
     seen_pairs: set[tuple[str, str]] = set()
 
     for p in raw_picks or []:
-        ticker = str(p.get("ticker") or "").strip().upper()
+        ticker = str(p.get("ticker") or "").strip().upper().lstrip("$")
         if ticker in INVALID_TICKERS or not TICKER_RE.match(ticker):
             print(f"Skipped (invalid ticker format): {ticker!r}")
             continue
@@ -558,9 +558,31 @@ def build_telegram_chunks(
     return messages
 
 
+def split_for_telegram(text: str, max_len: int = 3800) -> list[str]:
+    if len(text) <= max_len:
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for line in text.splitlines(keepends=True):
+        if current_len + len(line) > max_len and current:
+            chunks.append("".join(current).strip())
+            current = [line]
+            current_len = len(line)
+        else:
+            current.append(line)
+            current_len += len(line)
+    if current:
+        chunks.append("".join(current).strip())
+    return [c for c in chunks if c]
+
+
 def send_telegram(token: str, chat_id: str, messages: list[str]) -> None:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+    expanded: list[str] = []
     for msg in messages:
+        expanded.extend(split_for_telegram(msg))
+    for msg in expanded:
         resp = requests.post(
             url,
             json={
@@ -570,6 +592,8 @@ def send_telegram(token: str, chat_id: str, messages: list[str]) -> None:
             },
             timeout=20,
         )
+        if not resp.ok:
+            print(f"ERROR: Telegram API {resp.status_code}: {resp.text}", file=sys.stderr)
         resp.raise_for_status()
 
 
