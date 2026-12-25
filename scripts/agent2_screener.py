@@ -54,6 +54,7 @@ NSE_HOLIDAYS = {
 
 TICKER_RE = re.compile(r"^[A-Z0-9&-]{2,15}$")
 INVALID_TICKERS = {"", "GENERAL", "N/A", "NA", "NONE", "UNKNOWN"}
+STALE_YEAR_RE = re.compile(r"\b(2021|2022|2023|2024|2025)\b")
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -63,7 +64,18 @@ def env_bool(name: str, default: bool = False) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def is_stale_article(item: dict[str, str], current_year: int) -> bool:
+    """Drop archived RSS entries referencing past years (e.g., march-2024-net-sales)."""
+    text = f"{item.get('link', '')} {item.get('title', '')}"
+    for m in STALE_YEAR_RE.finditer(text):
+        yr = int(m.group(1))
+        if yr < current_year:
+            return True
+    return False
+
+
 def fetch_rss_items() -> list[dict[str, str]]:
+    current_year = datetime.now(IST).year
     items: list[dict[str, str]] = []
     for source, url in RSS_FEEDS:
         parsed = feedparser.parse(url)
@@ -73,15 +85,16 @@ def fetch_rss_items() -> list[dict[str, str]]:
             summary = re.sub(r"<[^>]+>", " ", entry.get("summary") or "").strip()
             published = (entry.get("published") or entry.get("updated") or "").strip()
             if link and title:
-                items.append(
-                    {
-                        "source": source,
-                        "title": title,
-                        "summary": summary[:400],
-                        "published": published,
-                        "link": link,
-                    }
-                )
+                item = {
+                    "source": source,
+                    "title": title,
+                    "summary": summary[:400],
+                    "published": published,
+                    "link": link,
+                }
+                if is_stale_article(item, current_year):
+                    continue
+                items.append(item)
     return items
 
 
@@ -215,7 +228,7 @@ def apply_extended_move_guard(picks: list[dict[str, Any]]) -> None:
 
 
 def build_plain_english_summary(date_ist: str, picks: list[dict[str, Any]], pulse: dict[str, Any]) -> str:
-    """100% deterministic, zero-API-call plain-English brief for non-technical investors."""
+    """Plain-English summary using real article facts (zero extra API calls)."""
     lines = [f"🧭 Plain-English Summary ({date_ist})"]
 
     # 1. Market Mood
@@ -248,30 +261,40 @@ def build_plain_english_summary(date_ist: str, picks: list[dict[str, Any]], puls
     extended_picks = [p for p in picks if p.get("extended_move")]
     watch_picks = [p for p in picks if p not in calm_picks and p not in extended_picks]
 
+    def get_fact_line(p: dict[str, Any]) -> str:
+        ps = (p.get("plain_summary") or "").strip()
+        if ps:
+            return ps
+        return (p.get("why_to_watch") or "").replace("[Extended move] ", "").strip()
+
     if calm_picks:
+        lines.append("")
         lines.append("• Worth Studying First:")
         for p in calm_picks:
             tech = p.get("tech") or {}
             price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
-            cat = p.get("catalyst_type", "fresh").lower()
-            cat_label = "fresh news" if "news" in cat else f"{cat} news"
-            lines.append(f"  - {p['ticker']}{price_str}: Steady setup backed by {cat_label} — consider researching before acting.")
+            lines.append(f"  - {p['ticker']}{price_str}: {get_fact_line(p)}")
 
     if extended_picks:
+        lines.append("")
         lines.append("• Already Jumped / Be Patient:")
         for p in extended_picks:
             tech = p.get("tech") or {}
             price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
-            lines.append(f"  - {p['ticker']}{price_str}: Already {p['extended_reason']} — avoid chasing high prices; wait for a dip.")
+            lines.append(
+                f"  - {p['ticker']}{price_str}: Already {p['extended_reason']}. {get_fact_line(p)}"
+            )
 
     if watch_picks:
+        lines.append("")
         lines.append("• Keep on Watchlist Only:")
         for p in watch_picks:
             tech = p.get("tech") or {}
             price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
-            lines.append(f"  - {p['ticker']}{price_str}: Interesting news, but wait for clearer price strength before buying.")
+            lines.append(f"  - {p['ticker']}{price_str}: {get_fact_line(p)}")
 
     # 3. Bottom Line
+    lines.append("")
     if extended_picks and not calm_picks:
         bottom = "Most stocks on today's list have already moved sharply. Stay patient and wait for calmer prices."
     elif gap is not None and gap > 50:
@@ -357,6 +380,7 @@ Rules:
 - Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER, STLTECH).
 - Every `link` MUST be an exact URL copied from the Articles input below (or "" if no exact URL applies).
 - Do not pull more than 2 picks from the same article URL so the list stays diverse.
+- For `plain_summary`, write 2 very clear, simple sentences in everyday English for someone who does NOT know finance jargon (no RSI, DMA, YoY, or FII abbreviations). Explain what actually happened to the company in the article and the main thing to be careful about.
 - Keep `why_to_watch` concise (1–2 sentences), `key_risk` concise (1 sentence), and `entry_zone` concise (1 short trigger).
 - Return strictly valid JSON with this exact schema:
 {{
@@ -371,6 +395,7 @@ Rules:
       "time_horizon": "Swing (1-4w) | Positional (1-6m) | Long-term (1y+)",
       "materiality": "e.g., 8/10 - large vs revenue base",
       "entry_zone": "Short price/volume trigger",
+      "plain_summary": "2 simple everyday-English sentences explaining the real news and what to watch out for",
       "why_to_watch": "Concise 1-2 sentence reason",
       "key_risk": "Concise 1 sentence risk",
       "link": "EXACT_URL_FROM_INPUT"
@@ -431,6 +456,7 @@ def validate_picks(
                 "time_horizon": str(p.get("time_horizon") or "Positional (1-6m)").strip(),
                 "materiality": str(p.get("materiality") or "N/A").strip(),
                 "entry_zone": str(p.get("entry_zone") or "Wait for opening price action").strip(),
+                "plain_summary": str(p.get("plain_summary") or "").strip(),
                 "why_to_watch": str(p.get("why_to_watch") or "").strip(),
                 "key_risk": str(p.get("key_risk") or "").strip(),
                 "link": link,
@@ -551,7 +577,7 @@ def main() -> int:
     dry_run = env_bool("DRY_RUN", False)
     enable_sheets = env_bool("ENABLE_SHEETS", True)
     drop_low = env_bool("DROP_LOW_CONVICTION", False)
-    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", False)
+    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", True)
     seen_tab = os.getenv("SEEN_LINKS_TAB", "Seen_Links").strip() or "Seen_Links"
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
@@ -579,7 +605,7 @@ def main() -> int:
     print(f"Market pulse: {pulse}")
 
     raw_items = fetch_rss_items()
-    print(f"Fetched {len(raw_items)} RSS items")
+    print(f"Fetched {len(raw_items)} fresh RSS items")
 
     portfolio: list[str] = []
     seen_links: set[str] = set()
