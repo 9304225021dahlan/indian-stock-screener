@@ -577,7 +577,7 @@ def main() -> int:
     dry_run = env_bool("DRY_RUN", False)
     enable_sheets = env_bool("ENABLE_SHEETS", True)
     drop_low = env_bool("DROP_LOW_CONVICTION", False)
-    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", True)
+    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", False)
     seen_tab = os.getenv("SEEN_LINKS_TAB", "Seen_Links").strip() or "Seen_Links"
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
