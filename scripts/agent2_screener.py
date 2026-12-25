@@ -198,11 +198,17 @@ def validate_picks(
     return validated
 
 
-def build_telegram_chunks(date_ist: str, picks: list[dict[str, str]]) -> list[str]:
+def build_telegram_chunks(
+    date_ist: str,
+    picks: list[dict[str, str]],
+    sheets_warning: str = "",
+) -> list[str]:
     if not picks:
-        return [
-            f"📊 Morning Screener ({date_ist}) — No new qualifying picks.\n\nResearch only — not investment advice."
-        ]
+        msg = f"📊 Morning Screener ({date_ist}) — No new qualifying picks."
+        if sheets_warning:
+            msg += f"\n\n{sheets_warning}"
+        msg += "\n\nResearch only — not investment advice."
+        return [msg]
 
     groups = [picks[i : i + 4] for i in range(0, len(picks), 4)]
     total = len(groups)
@@ -223,6 +229,8 @@ def build_telegram_chunks(date_ist: str, picks: list[dict[str, str]]) -> list[st
                     "",
                 ]
             )
+        if sheets_warning and idx == total:
+            lines.extend([sheets_warning, ""])
         lines.append("Research only — not investment advice.")
         msg = "\n".join(lines).strip()
         if msg not in messages:
@@ -272,9 +280,12 @@ def main() -> int:
     seen_ws = None
 
     if enable_sheets and sheet_id:
-        gc = open_sheet_client()
-        portfolio, seen_links, daily_ws, seen_ws = load_sheet_context(gc, sheet_id, seen_tab)
-        print(f"Loaded {len(portfolio)} portfolio tickers and {len(seen_links)} seen links")
+        try:
+            gc = open_sheet_client()
+            portfolio, seen_links, daily_ws, seen_ws = load_sheet_context(gc, sheet_id, seen_tab)
+            print(f"Loaded {len(portfolio)} portfolio tickers and {len(seen_links)} seen links")
+        except Exception as exc:
+            print(f"WARNING: Sheets read failed ({exc}); continuing without sheet context", file=sys.stderr)
 
     fresh_items = [it for it in raw_items if it["link"] not in seen_links][:60]
     valid_links = {it["link"] for it in fresh_items}
@@ -284,16 +295,10 @@ def main() -> int:
     picks = validate_picks(payload.get("picks", []), valid_links, set(portfolio), drop_low)
     print(f"Validated picks: {len(picks)}")
 
-    messages = build_telegram_chunks(date_ist, picks)
+    sheets_warning = ""
+    daily_write_ok = False
 
-    if dry_run:
-        print("DRY_RUN=true — skipping Sheets append and Telegram send")
-        for m in messages:
-            print("--- TELEGRAM PREVIEW ---")
-            print(m)
-        return 0
-
-    if enable_sheets and daily_ws is not None and picks:
+    if not dry_run and enable_sheets and daily_ws is not None and picks:
         rows = [
             [
                 date_ist,
@@ -307,15 +312,32 @@ def main() -> int:
             ]
             for p in picks
         ]
-        daily_ws.append_rows(rows, value_input_option="USER_ENTERED")
-        print(f"Appended {len(rows)} rows to Daily_Picks")
+        try:
+            daily_ws.append_rows(rows, value_input_option="USER_ENTERED")
+            daily_write_ok = True
+            print(f"Appended {len(rows)} rows to Daily_Picks")
+        except Exception as exc:
+            print(f"WARNING: Failed to append to Daily_Picks ({exc}); continuing to Telegram", file=sys.stderr)
+            sheets_warning = "⚠️ Note: Google Sheets write failed (check Editor access on Daily_Picks)."
 
-        if seen_ws is not None:
+        if daily_write_ok and seen_ws is not None:
             new_links = [p["link"] for p in picks if p["link"] and p["link"] not in seen_links]
             if new_links:
-                now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
-                seen_ws.append_rows([[lnk, now_str] for lnk in new_links], value_input_option="USER_ENTERED")
-                print(f"Logged {len(new_links)} links to {seen_tab}")
+                try:
+                    now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+                    seen_ws.append_rows([[lnk, now_str] for lnk in new_links], value_input_option="USER_ENTERED")
+                    print(f"Logged {len(new_links)} links to {seen_tab}")
+                except Exception as exc:
+                    print(f"WARNING: Failed to append to {seen_tab} ({exc})", file=sys.stderr)
+
+    messages = build_telegram_chunks(date_ist, picks, sheets_warning=sheets_warning)
+
+    if dry_run:
+        print("DRY_RUN=true — skipping Sheets append and Telegram send")
+        for m in messages:
+            print("--- TELEGRAM PREVIEW ---")
+            print(m)
+        return 0
 
     if tg_token and tg_chat_id:
         send_telegram(tg_token, tg_chat_id, messages)
