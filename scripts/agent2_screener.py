@@ -20,6 +20,38 @@ RSS_FEEDS = [
     ("ET Stocks", "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms"),
 ]
 
+# Official NSE Capital Market / Equity trading holidays (2026 & 2027)
+NSE_HOLIDAYS = {
+    # 2026
+    "2026-01-15": "Maharashtra Municipal Election",
+    "2026-01-26": "Republic Day",
+    "2026-03-03": "Holi",
+    "2026-03-26": "Shri Ram Navami",
+    "2026-03-31": "Shri Mahavir Jayanti",
+    "2026-04-03": "Good Friday",
+    "2026-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2026-05-01": "Maharashtra Day",
+    "2026-05-28": "Bakri Id",
+    "2026-06-26": "Muharram",
+    "2026-09-14": "Ganesh Chaturthi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra",
+    "2026-11-10": "Diwali-Balipratipada",
+    "2026-11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
+    "2026-12-25": "Christmas",
+    # 2027
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-10-29": "Diwali Laxmi Pujan (regular session closed)",
+}
+
 TICKER_RE = re.compile(r"^[A-Z0-9&-]{2,15}$")
 INVALID_TICKERS = {"", "GENERAL", "N/A", "NA", "NONE", "UNKNOWN"}
 
@@ -64,7 +96,6 @@ def fetch_market_pulse() -> dict[str, Any]:
         "sp500_fut_pct": None,
     }
 
-    # 1. Reliable baseline via yfinance
     try:
         nifty_hist = yf.Ticker("^NSEI").history(period="5d")
         if not nifty_hist.empty:
@@ -87,7 +118,6 @@ def fetch_market_pulse() -> dict[str, Any]:
     except Exception as exc:
         print(f"WARNING: S&P 500 Futures fetch failed: {exc}", file=sys.stderr)
 
-    # 2. Best-effort GIFT Nifty snapshot (public page scrape)
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
         resp = requests.get("https://www.niftytrader.in/gift-nifty-live", headers=headers, timeout=10)
@@ -98,7 +128,6 @@ def fetch_market_pulse() -> dict[str, Any]:
     except Exception as exc:
         print(f"WARNING: GIFT Nifty scrape failed: {exc}", file=sys.stderr)
 
-    # 3. Compute implied opening gap
     if pulse["gift_nifty"] is not None and pulse["nifty_close"] is not None:
         gap = round(pulse["gift_nifty"] - pulse["nifty_close"], 1)
         pulse["gift_change_pts"] = gap
@@ -158,6 +187,101 @@ def enrich_ticker_technicals(symbol: str) -> dict[str, Any]:
     except Exception as exc:
         print(f"WARNING: Technicals fetch failed for {symbol}: {exc}", file=sys.stderr)
     return data
+
+
+def apply_extended_move_guard(picks: list[dict[str, Any]]) -> None:
+    """Deterministic Python guard: flag stocks already up >=10% in 1W or RSI >= 65."""
+    for p in picks:
+        tech = p.get("tech") or {}
+        ret_1w = tech.get("ret_1w")
+        rsi_14 = tech.get("rsi_14")
+
+        reasons: list[str] = []
+        if ret_1w is not None and ret_1w >= 10.0:
+            reasons.append(f"up {ret_1w:+.1f}% in 1 week")
+        if rsi_14 is not None and rsi_14 >= 65.0:
+            reasons.append(f"RSI {rsi_14} (stretched)")
+
+        if reasons:
+            p["extended_move"] = True
+            p["extended_reason"] = " & ".join(reasons)
+            p["conviction"] = "Low"
+            p["action_verdict"] = "Watchlist / Wait for Pullback"
+            if not p["why_to_watch"].startswith("[Extended move]"):
+                p["why_to_watch"] = f"[Extended move] {p['why_to_watch']}"
+        else:
+            p["extended_move"] = False
+            p["extended_reason"] = ""
+
+
+def build_plain_english_summary(date_ist: str, picks: list[dict[str, Any]], pulse: dict[str, Any]) -> str:
+    """100% deterministic, zero-API-call plain-English brief for non-technical investors."""
+    lines = [f"🧭 Plain-English Summary ({date_ist})"]
+
+    # 1. Market Mood
+    gap = pulse.get("gift_change_pts")
+    vix = pulse.get("vix")
+    if gap is None:
+        open_text = "Market opening cue is unavailable right now"
+    elif gap > 50:
+        open_text = f"Global cues point to a higher start (about +{gap:.0f} pts)"
+    elif gap < -50:
+        open_text = f"Global cues point to a lower start (about {gap:.0f} pts)"
+    else:
+        open_text = "Global cues point to a flat, calm start"
+
+    if vix is None:
+        mood_text = f"{open_text}."
+    elif vix < 14:
+        mood_text = f"{open_text}, and market fear (VIX {vix}) is low."
+    elif vix <= 18:
+        mood_text = f"{open_text}, with normal ups and downs expected (VIX {vix})."
+    else:
+        mood_text = f"{open_text}, but market fear is elevated (VIX {vix}) — be extra cautious."
+    lines.append(f"• Market Mood: {mood_text}")
+
+    # 2. Split picks into calm setups vs extended/caution setups
+    calm_picks = [
+        p for p in picks
+        if not p.get("extended_move") and p.get("action_verdict", "").lower().startswith(("buy", "accumulate"))
+    ]
+    extended_picks = [p for p in picks if p.get("extended_move")]
+    watch_picks = [p for p in picks if p not in calm_picks and p not in extended_picks]
+
+    if calm_picks:
+        lines.append("• Worth Studying First:")
+        for p in calm_picks:
+            tech = p.get("tech") or {}
+            price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
+            cat = p.get("catalyst_type", "news").lower()
+            lines.append(f"  - {p['ticker']}{price_str}: Steady setup backed by {cat} news — consider researching before acting.")
+
+    if extended_picks:
+        lines.append("• Already Jumped / Be Patient:")
+        for p in extended_picks:
+            tech = p.get("tech") or {}
+            price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
+            lines.append(f"  - {p['ticker']}{price_str}: Already {p['extended_reason']} — avoid chasing high prices; wait for a dip.")
+
+    if watch_picks:
+        lines.append("• Keep on Watchlist Only:")
+        for p in watch_picks:
+            tech = p.get("tech") or {}
+            price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
+            lines.append(f"  - {p['ticker']}{price_str}: Interesting news, but wait for clearer price strength before buying.")
+
+    # 3. Bottom Line
+    if extended_picks and not calm_picks:
+        bottom = "Most stocks on today's list have already moved sharply. Stay patient and wait for calmer prices."
+    elif gap is not None and gap > 50:
+        bottom = "Since a higher opening is likely, avoid rushing in during the first 15 minutes. Focus on steady setups."
+    elif gap is not None and gap < -50:
+        bottom = "If prices dip early, compare them calmly against your plan before buying anything."
+    else:
+        bottom = "No need to rush. Stick to steady companies and skip any stock that already jumped sharply."
+    lines.append(f"• Bottom Line: {bottom}")
+
+    return "\n".join(lines)
 
 
 def open_sheet_client():
@@ -363,6 +487,7 @@ def build_telegram_chunks(
         msg += "\n\nResearch only — not investment advice."
         return [msg]
 
+    summary_block = build_plain_english_summary(date_ist, picks, pulse)
     groups = [picks[i : i + 3] for i in range(0, len(picks), 3)]
     total = len(groups)
     messages: list[str] = []
@@ -370,7 +495,7 @@ def build_telegram_chunks(
     for idx, group in enumerate(groups, start=1):
         lines: list[str] = []
         if idx == 1:
-            lines.extend([pulse_banner, ""])
+            lines.extend([pulse_banner, "", summary_block, ""])
         lines.extend([f"📊 Morning Screener ({date_ist}) — Part {idx}/{total}", ""])
 
         start_num = (idx - 1) * 3 + 1
@@ -423,8 +548,20 @@ def main() -> int:
     dry_run = env_bool("DRY_RUN", False)
     enable_sheets = env_bool("ENABLE_SHEETS", True)
     drop_low = env_bool("DROP_LOW_CONVICTION", False)
+    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", True)
     seen_tab = os.getenv("SEEN_LINKS_TAB", "Seen_Links").strip() or "Seen_Links"
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+
+    now_ist = datetime.now(IST)
+    date_ist = now_ist.strftime("%Y-%m-%d")
+
+    if skip_nse_holidays:
+        if now_ist.weekday() >= 5:
+            print(f"Skipping run: {date_ist} is a weekend (NSE closed).")
+            return 0
+        if date_ist in NSE_HOLIDAYS:
+            print(f"Skipping run: {date_ist} is an NSE holiday ({NSE_HOLIDAYS[date_ist]}).")
+            return 0
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     sheet_id = os.getenv("GOOGLE_SHEETS_ID", "").strip()
@@ -435,7 +572,6 @@ def main() -> int:
         print("ERROR: GEMINI_API_KEY is required", file=sys.stderr)
         return 1
 
-    date_ist = datetime.now(IST).strftime("%Y-%m-%d")
     pulse = fetch_market_pulse()
     print(f"Market pulse: {pulse}")
 
@@ -466,6 +602,9 @@ def main() -> int:
     # Enrich validated picks with live price & technicals via yfinance
     for p in picks:
         p["tech"] = enrich_ticker_technicals(p["ticker"])
+
+    # Enforce deterministic Python guard on extended moves
+    apply_extended_move_guard(picks)
 
     sheets_warning = ""
     daily_write_ok = False
