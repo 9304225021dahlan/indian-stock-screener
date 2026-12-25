@@ -9,6 +9,7 @@ import feedparser
 import google.auth
 import gspread
 import requests
+import yfinance as yf
 from google import genai
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -50,6 +51,113 @@ def fetch_rss_items() -> list[dict[str, str]]:
                     }
                 )
     return items
+
+
+def fetch_market_pulse() -> dict[str, Any]:
+    """Fetch GIFT Nifty (best-effort scrape) + Nifty 50, India VIX, and S&P 500 Futures via yfinance."""
+    pulse: dict[str, Any] = {
+        "nifty_close": None,
+        "vix": None,
+        "gift_nifty": None,
+        "gift_change_pts": None,
+        "gap_signal": "Unavailable",
+        "sp500_fut_pct": None,
+    }
+
+    # 1. Reliable baseline via yfinance
+    try:
+        nifty_hist = yf.Ticker("^NSEI").history(period="5d")
+        if not nifty_hist.empty:
+            pulse["nifty_close"] = round(float(nifty_hist["Close"].iloc[-1]), 1)
+    except Exception as exc:
+        print(f"WARNING: Nifty 50 fetch failed: {exc}", file=sys.stderr)
+
+    try:
+        vix_hist = yf.Ticker("^INDIAVIX").history(period="5d")
+        if not vix_hist.empty:
+            pulse["vix"] = round(float(vix_hist["Close"].iloc[-1]), 2)
+    except Exception as exc:
+        print(f"WARNING: India VIX fetch failed: {exc}", file=sys.stderr)
+
+    try:
+        es_hist = yf.Ticker("ES=F").history(period="5d")
+        if len(es_hist) >= 2:
+            prev, curr = float(es_hist["Close"].iloc[-2]), float(es_hist["Close"].iloc[-1])
+            pulse["sp500_fut_pct"] = round(((curr - prev) / prev) * 100, 2)
+    except Exception as exc:
+        print(f"WARNING: S&P 500 Futures fetch failed: {exc}", file=sys.stderr)
+
+    # 2. Best-effort GIFT Nifty snapshot (public page scrape)
+    try:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        resp = requests.get("https://www.niftytrader.in/gift-nifty-live", headers=headers, timeout=10)
+        if resp.status_code == 200:
+            m = re.search(r"GIFT Nifty[^0-9]{0,60}(\d{2},\d{3}(?:\.\d+)?)", resp.text, re.IGNORECASE)
+            if m:
+                pulse["gift_nifty"] = float(m.group(1).replace(",", ""))
+    except Exception as exc:
+        print(f"WARNING: GIFT Nifty scrape failed: {exc}", file=sys.stderr)
+
+    # 3. Compute implied opening gap
+    if pulse["gift_nifty"] is not None and pulse["nifty_close"] is not None:
+        gap = round(pulse["gift_nifty"] - pulse["nifty_close"], 1)
+        pulse["gift_change_pts"] = gap
+        if gap > 50:
+            pulse["gap_signal"] = f"Gap-Up (+{gap} pts)"
+        elif gap < -50:
+            pulse["gap_signal"] = f"Gap-Down ({gap} pts)"
+        else:
+            pulse["gap_signal"] = f"Flat ({gap:+.1f} pts)"
+
+    return pulse
+
+
+def compute_rsi(series, period: int = 14) -> float | None:
+    if len(series) < period + 1:
+        return None
+    delta = series.diff()
+    gain = delta.clip(lower=0).rolling(window=period).mean()
+    loss = (-delta.clip(upper=0)).rolling(window=period).mean()
+    rs = gain / loss.replace(0, float("nan"))
+    rsi = 100 - (100 / (1 + rs))
+    val = rsi.iloc[-1]
+    return round(float(val), 1) if val == val else None
+
+
+def enrich_ticker_technicals(symbol: str) -> dict[str, Any]:
+    """Fetch live price, 1D/1W/1M return, 52W high distance, RSI(14), and relative volume."""
+    data: dict[str, Any] = {}
+    try:
+        hist = yf.Ticker(f"{symbol}.NS").history(period="1y")
+        if hist.empty or len(hist) < 5:
+            return data
+
+        close = hist["Close"]
+        ltp = float(close.iloc[-1])
+        data["ltp"] = round(ltp, 2)
+
+        if len(close) >= 2:
+            data["ret_1d"] = round(((ltp / float(close.iloc[-2])) - 1) * 100, 1)
+        if len(close) >= 6:
+            data["ret_1w"] = round(((ltp / float(close.iloc[-6])) - 1) * 100, 1)
+        if len(close) >= 22:
+            data["ret_1m"] = round(((ltp / float(close.iloc[-22])) - 1) * 100, 1)
+
+        high_52w = float(hist["High"].max())
+        data["pct_from_52w_high"] = round(((ltp / high_52w) - 1) * 100, 1)
+
+        rsi = compute_rsi(close, 14)
+        if rsi is not None:
+            data["rsi_14"] = rsi
+
+        if len(hist) >= 21:
+            avg_vol_20 = float(hist["Volume"].iloc[-21:-1].mean())
+            last_vol = float(hist["Volume"].iloc[-1])
+            if avg_vol_20 > 0:
+                data["rel_vol"] = round(last_vol / avg_vol_20, 2)
+    except Exception as exc:
+        print(f"WARNING: Technicals fetch failed for {symbol}: {exc}", file=sys.stderr)
+    return data
 
 
 def open_sheet_client():
@@ -124,7 +232,7 @@ Rules:
 - Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER).
 - Every `link` MUST be an exact URL copied from the Articles input below (or "" if no exact URL applies).
 - Do not pull more than 2 picks from the same article URL so the list stays diverse.
-- Keep `why_to_watch` concise (1–2 sentences) and `key_risk` concise (1 sentence).
+- Keep `why_to_watch` concise (1–2 sentences), `key_risk` concise (1 sentence), and `entry_zone` concise (1 short trigger).
 - Return strictly valid JSON with this exact schema:
 {{
   "date": "{date_ist}",
@@ -134,6 +242,10 @@ Rules:
       "bucket": "Portfolio | Watchlist | Discovery",
       "catalyst_type": "Earnings | Capex | Corporate Action | News Catalyst",
       "conviction": "High | Medium | Low",
+      "action_verdict": "Buy on Dip | Accumulate | Watchlist Only | Avoid (Priced In)",
+      "time_horizon": "Swing (1-4w) | Positional (1-6m) | Long-term (1y+)",
+      "materiality": "e.g., 8/10 - large vs revenue base",
+      "entry_zone": "Short price/volume trigger",
       "why_to_watch": "Concise 1-2 sentence reason",
       "key_risk": "Concise 1 sentence risk",
       "link": "EXACT_URL_FROM_INPUT"
@@ -154,8 +266,8 @@ def validate_picks(
     valid_links: set[str],
     portfolio: set[str],
     drop_low: bool,
-) -> list[dict[str, str]]:
-    validated: list[dict[str, str]] = []
+) -> list[dict[str, Any]]:
+    validated: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str]] = set()
 
     for p in raw_picks or []:
@@ -190,41 +302,94 @@ def validate_picks(
                 "bucket": bucket,
                 "catalyst_type": str(p.get("catalyst_type") or "News Catalyst").strip(),
                 "conviction": conviction,
+                "action_verdict": str(p.get("action_verdict") or "Watchlist Only").strip(),
+                "time_horizon": str(p.get("time_horizon") or "Positional (1-6m)").strip(),
+                "materiality": str(p.get("materiality") or "N/A").strip(),
+                "entry_zone": str(p.get("entry_zone") or "Wait for opening price action").strip(),
                 "why_to_watch": str(p.get("why_to_watch") or "").strip(),
                 "key_risk": str(p.get("key_risk") or "").strip(),
                 "link": link,
+                "tech": {},
             }
         )
     return validated
 
 
+def format_tech_line(tech: dict[str, Any]) -> str:
+    if not tech:
+        return ""
+    parts: list[str] = []
+    if "ret_1w" in tech:
+        parts.append(f"1W {tech['ret_1w']:+.1f}%")
+    if "ret_1m" in tech:
+        parts.append(f"1M {tech['ret_1m']:+.1f}%")
+    if "pct_from_52w_high" in tech:
+        parts.append(f"52W High: {tech['pct_from_52w_high']:+.1f}%")
+    if "rsi_14" in tech:
+        parts.append(f"RSI: {tech['rsi_14']}")
+    if "rel_vol" in tech:
+        parts.append(f"Vol: {tech['rel_vol']}x")
+    return " | ".join(parts)
+
+
+def format_pulse_header(date_ist: str, pulse: dict[str, Any]) -> str:
+    lines = [f"🌍 Pre-Market Pulse ({date_ist} | 7:30 AM IST)"]
+    gift = f"{pulse['gift_nifty']:,.1f}" if pulse.get("gift_nifty") is not None else "N/A"
+    nifty = f"{pulse['nifty_close']:,.1f}" if pulse.get("nifty_close") is not None else "N/A"
+    lines.append(f"• GIFT Nifty: {gift} | Nifty Prev: {nifty} → {pulse.get('gap_signal', 'Unavailable')}")
+
+    extras: list[str] = []
+    if pulse.get("vix") is not None:
+        extras.append(f"India VIX: {pulse['vix']}")
+    if pulse.get("sp500_fut_pct") is not None:
+        extras.append(f"S&P 500 Fut: {pulse['sp500_fut_pct']:+.2f}%")
+    if extras:
+        lines.append("• " + " | ".join(extras))
+    return "\n".join(lines)
+
+
 def build_telegram_chunks(
     date_ist: str,
-    picks: list[dict[str, str]],
+    picks: list[dict[str, Any]],
+    pulse: dict[str, Any],
     sheets_warning: str = "",
 ) -> list[str]:
+    pulse_banner = format_pulse_header(date_ist, pulse)
+
     if not picks:
-        msg = f"📊 Morning Screener ({date_ist}) — No new qualifying picks."
+        msg = f"{pulse_banner}\n\n📊 Morning Screener ({date_ist}) — No new qualifying picks."
         if sheets_warning:
             msg += f"\n\n{sheets_warning}"
         msg += "\n\nResearch only — not investment advice."
         return [msg]
 
-    groups = [picks[i : i + 4] for i in range(0, len(picks), 4)]
+    groups = [picks[i : i + 3] for i in range(0, len(picks), 3)]
     total = len(groups)
     messages: list[str] = []
 
     for idx, group in enumerate(groups, start=1):
-        lines = [f"📊 Morning Screener ({date_ist}) — Part {idx}/{total}", ""]
-        start_num = (idx - 1) * 4 + 1
+        lines: list[str] = []
+        if idx == 1:
+            lines.extend([pulse_banner, ""])
+        lines.extend([f"📊 Morning Screener ({date_ist}) — Part {idx}/{total}", ""])
+
+        start_num = (idx - 1) * 3 + 1
         for offset, p in enumerate(group):
             num = start_num + offset
-            source_line = f"- Source: {p['link']}" if p["link"] else "- Source"
+            tech = p.get("tech") or {}
+            ltp_str = f" — ₹{tech['ltp']:,.2f}" if "ltp" in tech else ""
+            tech_line = format_tech_line(tech)
+            source_line = f"• Source: {p['link']}" if p["link"] else "• Source: N/A"
+
+            lines.append(f"{num}. {p['ticker']} ({p['bucket']} | {p['catalyst_type']} | {p['conviction']}){ltp_str}")
+            lines.append(f"• Signal: {p['action_verdict']} | Horizon: {p['time_horizon']} | Materiality: {p['materiality']}")
+            if tech_line:
+                lines.append(f"• Tech: {tech_line}")
             lines.extend(
                 [
-                    f"{num}. {p['ticker']} ({p['bucket']} | {p['catalyst_type']} | {p['conviction']})",
-                    f"- Why: {p['why_to_watch']}",
-                    f"- Risk: {p['key_risk']}",
+                    f"• Why: {p['why_to_watch']}",
+                    f"• Entry: {p['entry_zone']}",
+                    f"• Risk: {p['key_risk']}",
                     source_line,
                     "",
                 ]
@@ -271,6 +436,9 @@ def main() -> int:
         return 1
 
     date_ist = datetime.now(IST).strftime("%Y-%m-%d")
+    pulse = fetch_market_pulse()
+    print(f"Market pulse: {pulse}")
+
     raw_items = fetch_rss_items()
     print(f"Fetched {len(raw_items)} RSS items")
 
@@ -294,6 +462,10 @@ def main() -> int:
     payload = call_gemini(gemini_key, model_name, date_ist, portfolio, fresh_items)
     picks = validate_picks(payload.get("picks", []), valid_links, set(portfolio), drop_low)
     print(f"Validated picks: {len(picks)}")
+
+    # Enrich validated picks with live price & technicals via yfinance
+    for p in picks:
+        p["tech"] = enrich_ticker_technicals(p["ticker"])
 
     sheets_warning = ""
     daily_write_ok = False
@@ -330,7 +502,7 @@ def main() -> int:
                 except Exception as exc:
                     print(f"WARNING: Failed to append to {seen_tab} ({exc})", file=sys.stderr)
 
-    messages = build_telegram_chunks(date_ist, picks, sheets_warning=sheets_warning)
+    messages = build_telegram_chunks(date_ist, picks, pulse=pulse, sheets_warning=sheets_warning)
 
     if dry_run:
         print("DRY_RUN=true — skipping Sheets append and Telegram send")
