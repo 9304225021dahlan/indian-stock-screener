@@ -253,8 +253,9 @@ def build_plain_english_summary(date_ist: str, picks: list[dict[str, Any]], puls
         for p in calm_picks:
             tech = p.get("tech") or {}
             price_str = f" (₹{tech['ltp']:,.0f})" if "ltp" in tech else ""
-            cat = p.get("catalyst_type", "news").lower()
-            lines.append(f"  - {p['ticker']}{price_str}: Steady setup backed by {cat} news — consider researching before acting.")
+            cat = p.get("catalyst_type", "fresh").lower()
+            cat_label = "fresh news" if "news" in cat else f"{cat} news"
+            lines.append(f"  - {p['ticker']}{price_str}: Steady setup backed by {cat_label} — consider researching before acting.")
 
     if extended_picks:
         lines.append("• Already Jumped / Be Patient:")
@@ -353,7 +354,7 @@ Prioritize EARLY / FORWARD-LOOKING catalysts:
 3. Deprioritize "after-the-fact" stories whose headline says a stock has ALREADY surged >10% in the last 1–2 sessions (e.g., "rockets 19%", "jumps 29% in 2 days"). Only include such a stock if no better early catalysts exist — and if included, set conviction="Low" and start `why_to_watch` with "[Extended move] ".
 
 Rules:
-- Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER).
+- Use exact single-word NSE symbols with NO spaces (e.g., YESBANK, BHEL, RECLTD, JBMA, OLECTRA, WAAREEENER, STLTECH).
 - Every `link` MUST be an exact URL copied from the Articles input below (or "" if no exact URL applies).
 - Do not pull more than 2 picks from the same article URL so the list stays diverse.
 - Keep `why_to_watch` concise (1–2 sentences), `key_risk` concise (1 sentence), and `entry_zone` concise (1 short trigger).
@@ -510,6 +511,8 @@ def build_telegram_chunks(
             lines.append(f"• Signal: {p['action_verdict']} | Horizon: {p['time_horizon']} | Materiality: {p['materiality']}")
             if tech_line:
                 lines.append(f"• Tech: {tech_line}")
+            else:
+                lines.append("• Tech: Unavailable (verify NSE ticker symbol)")
             lines.extend(
                 [
                     f"• Why: {p['why_to_watch']}",
