@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -407,8 +408,28 @@ Articles:
 {json.dumps(articles, ensure_ascii=False)}
 """.strip()
 
-    resp = client.models.generate_content(model=model_name, contents=prompt)
-    return extract_json_object(resp.text or "{}")
+    models_to_try = [model_name]
+    for fallback in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        if fallback != model_name:
+            models_to_try.append(fallback)
+
+    last_exc = None
+    for m in models_to_try:
+        for attempt in range(1, 3):
+            try:
+                resp = client.models.generate_content(model=m, contents=prompt)
+                if m != model_name:
+                    print(f"Used fallback Gemini model: {m}")
+                return extract_json_object(resp.text or "{}")
+            except Exception as exc:
+                last_exc = exc
+                print(
+                    f"WARNING: Gemini call failed (model={m}, attempt={attempt}): {exc}",
+                    file=sys.stderr,
+                )
+                time.sleep(5 * attempt)
+
+    raise RuntimeError(f"All Gemini models failed: {last_exc}")
 
 
 def validate_picks(
@@ -601,7 +622,7 @@ def main() -> int:
     dry_run = env_bool("DRY_RUN", False)
     enable_sheets = env_bool("ENABLE_SHEETS", True)
     drop_low = env_bool("DROP_LOW_CONVICTION", False)
-    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", False)
+    skip_nse_holidays = env_bool("SKIP_NSE_HOLIDAYS", True)
     seen_tab = os.getenv("SEEN_LINKS_TAB", "Seen_Links").strip() or "Seen_Links"
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
